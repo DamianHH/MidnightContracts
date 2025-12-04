@@ -1,0 +1,294 @@
+pragma language_version 0.16;
+
+import CompactStandardLibrary;
+
+export enum GAME_STATE { waiting_p1, waiting_p2, p1_turn, p2_turn, p1_wins, p2_wins }
+
+export enum MOVE_DIR {up, down, left, right}
+
+export struct Coord {
+  x: Uint<4>;
+  y: Uint<4>;
+}
+
+export ledger game_state: GAME_STATE;
+
+export ledger p1: Maybe<Bytes<32>>; // hash of P1 secret
+export ledger p1_smoke_coord: Coord; // public smoke1 coord
+export ledger p1_secret_coord: Bytes<32>; // hash of secret P1 coord
+export ledger p1_remaining_shots: Counter;  // contador, empezarlo en 10
+//export ledger p1_remaining_trees: Counter;  // contador, empezarlo en 10 (son dobles)
+//export ledger p1_remaining_poisson: Counter;  // contador, empezarlo en 10
+//export ledger p1_remaining_zkpuff: Counter;  // contador, empezarlo en 50
+
+export ledger p2: Maybe<Bytes<32>>; // hash of P2 secret
+export ledger p2_smoke_coord: Coord; // public smoke2 coord
+export ledger p2_secret_coord: Bytes<32>; // hash of secret P1 coord
+export ledger p2_remaining_shots: Counter;  // contador, empezarlo en 10
+
+//export ledger destroyed_bridges: Set<Uint<16>>;  // list of destroyed bridges
+export ledger bridges_state: Map<Uint<16>, Uint<16>>;  // Map of bridges state
+export ledger turn_number: Uint<16>;
+
+witness localSecretKey(): Bytes<32>;  // player secret
+witness x(): Uint<0..9>;  // secret player X coord
+witness y(): Uint<0..9>;  // secret player Y coord
+witness md(): MOVE_DIR;  // player move direction
+
+constructor() {
+  game_state = GAME_STATE.waiting_p1;
+  p1_remaining_shots.increment(10);
+  p2_remaining_shots.increment(10);
+  init_bridges();
+}
+
+
+// export circuit p1_turn(value: Coord): [] {
+//   assert (game_state == GAME_STATE.p1_turn, "It is not player1 turn");
+//   const sk = localSecretKey();
+//   assert (p1.value == public_key(sk), "You are not the Player1");
+//   const xp = x();
+//   const yp = y();
+//   const secret_position_hash = persistentCommit<Vector<2, Uint<4>>>([xp, yp], sk);
+//   assert (p1_secret_coord == secret_position_hash, "You modified the player coordinates ilegally");
+//   const xh = value.x;
+//   const yh = value.y;
+//   // Check smoke valid position
+//   assert (xh>=0 && xh<=8 && yh>=0 && yh<=8, "Smoke bomb position outside the map");
+//   assert (((xp-xh)*(xp-xh))<=1 && ((yp-yh)*(yp-yh))<=1, "Smoke bomb position too far from player");
+//   // Check player valid movement
+//   const mdir = md(); // generar las nuevas x e y con mdir (xpnew, ypnew)
+//   const xpnew = xp; const ypnew = yp;
+//   if (mdir == MOVE_DIR.up){const xpnew = xp; const ypnew = yp+1;}
+//   if (mdir == MOVE_DIR.down){const xpnew = xp; const ypnew = yp-1;}
+//   if (mdir == MOVE_DIR.left){const xpnew = xp-1; const ypnew = yp;}
+//   if (mdir == MOVE_DIR.right){const xpnew = xp+1; const ypnew = yp;}
+//   assert (xpnew>=0 && xp<=8 && ypnew>=0 && xp<=8, "Player movement outside the map");
+//   assert (((xpnew-xh)*(xpnew-xh))<=1 && ((ypnew-yh)*(ypnew-yh))<=1, "Player movement outside the smoke");
+//   // Check if there is bridge
+//   const movement1 = (yp*9+xp) + 100*(ypnew*9+xpnew);
+//   assert (!destroyed_bridges.member(disclose(movement1)), "There is no bridge!");
+//   const movement2 = 100*(ypnew*9+xpnew) + (yp*9+xp);
+//   assert (!destroyed_bridges.member(disclose(movement2)), "There is no bridge!");
+//   //
+//   p1_smoke_coord = disclose(value);
+//   p1_secret_coord = disclose(persistentCommit<Vector<2, Uint<4>>>([xpnew, ypnew], sk)); //podria agregar un contador de jugadas para hacerlo mas secreto?
+//   game_state = disclose(check_winner_p1(GAME_STATE.p2_turn));
+// }
+
+export circuit p2_turn(value: Coord): [] {
+  assert (game_state == GAME_STATE.p2_turn, "It is not Player2 turn");
+  const sk = localSecretKey();
+  assert (p2.value == public_key(sk), "You are not the Player2");
+  const xp = x();
+  const yp = y();
+  const secret_position_hash = persistentCommit<Vector<2,Uint<4>>>([xp, yp], sk);
+  assert (p2_secret_coord == secret_position_hash, "You modified the player coordinates ilegally");
+  const xh = value.x;
+  const yh = value.y;
+  // Check zkpuff valid position
+  assert (xh>=1 && xh<=9 && yh>=1 && yh<=9, "Smoke bomb position outside the map");
+  if (xp>=xh){
+    assert((xp-xh)<=1, "Smoke bomb position too far from player");
+  } else {
+    assert((xh-xp)<=1, "Smoke bomb position too far from player");
+  }
+  if (yp>=yh){
+    assert((yp-yh)<=1, "Smoke bomb position too far from player");
+  } else {
+    assert((yh-yp)<=1, "Smoke bomb position too far from player");
+  }   
+  // Check player valid movement
+  const mdir = md();
+  const [xpnew,ypnew] = player_movement(mdir);
+  assert (xpnew>=1 && xp<=9 && ypnew>=1 && xp<=9, "Player movement outside the map");
+  if (xpnew>=xh){
+    assert((xpnew-xh)<=1, "Player movement outside the smoke");
+  } else {
+    assert((xh-xpnew)<=1, "Player movement outside the smoke");
+  }
+  if (ypnew>=yh){
+    assert((ypnew-yh)<=1, "Player movement outside the smoke");
+  } else {
+    assert((yh-ypnew)<=1, "Player movement outside the smoke");
+  } 
+  // Check if the bridge is ok
+  const movement = bridge_code(mdir, xp, yp, xpnew, ypnew);
+  const bs = check_bridge(movement, turn_number, p2_smoke_coord);
+  assert(bs==1,"Path blocked!");
+  //
+  p2_smoke_coord = disclose(value);
+  p2_secret_coord = disclose(persistentCommit<Vector<2, Uint<4>>>([xpnew, ypnew], sk)); //podria agregar un contador de jugadas para hacerlo mas secreto?
+  game_state = disclose(check_winner_p2(GAME_STATE.p1_turn));
+}
+
+
+// target1 y target2 son enteros de 4 dígitos indicando que celdas se conectan con ese puente
+// se le pasan los mismos target invertidos también, por ejemplo  4132 y 3241
+export circuit shoot(target1: Uint<4>, target2: Uint<4>): [] {
+  assert (game_state == GAME_STATE.p1_turn || game_state == GAME_STATE.p2_turn, "It is not players turn");
+  const sk = localSecretKey();
+  // Tengo que verificar que son puentes contiguos!!! Comooo???
+  // Sino dejo que sean dos culquiera y listoooo!!!!
+  if (game_state == GAME_STATE.p1_turn) {
+    assert (p1.value == public_key(sk), "You are not the Player1");
+    assert (p1_remaining_shots>0, "You have no more shots left");
+    //destroyed_bridges.insert(disclose(target1));
+    //destroyed_bridges.insert(disclose(target2));
+    if (bridges_state.lookup(disclose(target1)) != 65535) {bridges_state.insert(disclose(target1),65534);}
+    if (bridges_state.lookup(disclose(target2)) != 65535) {bridges_state.insert(disclose(target2),65534);}
+    p1_remaining_shots.decrement(1);
+    game_state = GAME_STATE.p2_turn;
+  }
+  if (game_state == GAME_STATE.p2_turn) {
+    assert (p2.value == public_key(sk), "You are not the Player2");
+    assert (p2_remaining_shots>0, "You have no more shots left");
+    //destroyed_bridges.insert(disclose(target1));
+    //destroyed_bridges.insert(disclose(target2));
+    p2_remaining_shots.decrement(1);
+    game_state = GAME_STATE.p1_turn;
+  }
+}
+
+
+export circuit joinP1(): [] {
+  assert (game_state == GAME_STATE.waiting_p1, "Attempted to join a game that is not waiting for player 1");
+  assert (!p1.is_some, "Already in the game");
+  const sk = localSecretKey();
+  const xp = 5;
+  const yp = 0;
+  const me = public_key(sk);
+  p1 = disclose(some<Bytes<32>>(me));
+  p1_secret_coord = disclose(persistentCommit<Vector<2,Uint<4>>>([xp, yp], sk));
+  //p1_smoke_coord = (5,1)
+  //p1_remaining_shots = 10;
+  game_state = GAME_STATE.waiting_p2;
+}
+
+
+export circuit joinP2(): [] {
+  assert (game_state == GAME_STATE.waiting_p2, "Attempted to join a game that is not waiting for player 2");
+  assert (!p2.is_some, "Already in the game");
+  const sk = localSecretKey();
+  const xp = 5;
+  const yp = 9;  
+  const me = public_key(sk);
+  p2 = disclose(some<Bytes<32>>(me));
+  p2_secret_coord = disclose(persistentCommit<Vector<2,Uint<4>>>([xp, yp], sk));
+  //p2_smoke_coord = (5,8)
+  //p2_remaining_shots = 10;
+  game_state = GAME_STATE.p1_turn;
+}
+
+
+circuit check_winner_p1(next: GAME_STATE): GAME_STATE {
+  const sk = localSecretKey();
+  assert (p1.value == public_key(sk), "You are not the Player1");
+  const yp = y();
+  if (yp == 8) {
+    return GAME_STATE.p1_wins;
+  } else {
+    return next;
+  } 
+}
+
+circuit check_winner_p2(next: GAME_STATE): GAME_STATE {
+  const sk = localSecretKey();
+  assert (p2.value == public_key(sk), "You are not the Player2");
+  const yp = y();
+  if (yp == 0) {
+    return GAME_STATE.p2_wins;
+  } else {
+    return next;
+  } 
+}
+
+circuit player_movement(mdir: MOVE_DIR): Vector<2,Uint<4>> {
+  if (mdir == MOVE_DIR.up){const xpnew:Uint<4> =x();const ypnew:Uint<4> =y()+1; return [xpnew,ypnew];}
+  else if (mdir == MOVE_DIR.down){const xpnew:Uint<4> =x();const ypnew:Uint<4> =y()-1; return [xpnew,ypnew];}
+  else if (mdir == MOVE_DIR.left){const ypnew:Uint<4> =y();const xpnew:Uint<4> =x()-1; return [xpnew,ypnew];}
+  else {const ypnew:Uint<4> =y();const xpnew:Uint<4> =x()+1; return [xpnew,ypnew];}
+}
+
+circuit bridge_code(mdir: MOVE_DIR, xp:Uint<4>, yp:Uint<4>, xpnew:Uint<4>, ypnew:Uint<4>): Uint<16>{
+  if (mdir == MOVE_DIR.up || mdir == MOVE_DIR.right) {
+    const movement = (yp*9+xp) + 100*(ypnew*9+xpnew);
+    return movement;
+  } else {
+    const movement = (ypnew*9+xpnew) + 100*(yp*9+xp);
+    return movement;
+  }
+}
+
+// Esto vuela, lo carga el player 1 cuando se une al juego
+// hay que pasarle el bridge_state (se puede renombrar como conection_state)
+circuit init_bridges(): [] {
+  for (const ii of 1..9) {
+    for (const jj of 1..9) {
+      const celda = jj * 9 + ii;
+      const celda_right = jj * 9 + (ii+1);
+      const celda_up = (jj+1) * 9 + ii;
+      if (ii<9){
+        const puente1 = celda * 100 + celda_right;
+        bridges_state.insert(puente1,0);
+      }
+      if (jj<9){
+        const puente2 = celda * 100 + celda_up;      
+        bridges_state.insert(puente2,0);
+      }
+    }
+  }
+}
+
+circuit gt2(val: Uint<4>): Uint<4>{  // ver si limitar el maximo tambien
+  if (val<2) {return 2;} else {return val;}
+}
+
+circuit check_bridge(pmove:Uint<16>, pturn:Uint<16>, hcoord: Coord): Uint<2> { // retorna 0 si el puendte esta roto
+  const xh=gt2(hcoord.x);
+  const yh=gt2(hcoord.y);
+  const bu = [
+    bs(xh-2,yh-1,0,pturn), bs(xh-1,yh-1,0,pturn), bs(xh,yh-1,0,pturn), bs(xh+1,yh-1,0,pturn),
+    bs(xh-2,yh,0,pturn), bs(xh-1,yh,0,pturn), bs(xh,yh,0,pturn), bs(xh+1,yh,0,pturn),
+    bs(xh-2,yh+1,0,pturn), bs(xh-1,yh+1,0,pturn), bs(xh,yh+1,0,pturn), bs(xh+1,yh+1,0,pturn),
+    bs(xh-1,yh-2,1,pturn), bs(xh,yh-2,1,pturn), bs(xh+1,yh-2,1,pturn),
+    bs(xh-1,yh-1,1,pturn), bs(xh,yh-1,1,pturn), bs(xh+1,yh-1,1,pturn),
+    bs(xh-1,yh,1,pturn), bs(xh,yh,1,pturn), bs(xh+1,yh,1,pturn),
+    bs(xh-1,yh+1,1,pturn), bs(xh,yh+1,1,pturn), bs(xh+1,yh+1,1,pturn),
+    bs(xh-1,yh+2,1,pturn), bs(xh,yh+2,1,pturn), bs(xh+1,yh+2,1,pturn),   
+  ]; //tiene que ser una lista de 5x5 centrada en la posicion del humo antes de esta jugada
+  if (pmove == bu[0]) {return 0;}
+  else if (pmove == bu[1]) {return 0;} else if (pmove == bu[2]) {return 0;} else if (pmove == bu[3]) {return 0;}
+  else if (pmove == bu[4]) {return 0;} else if (pmove == bu[5]) {return 0;} else if (pmove == bu[6]) {return 0;}
+  else if (pmove == bu[7]) {return 0;} else if (pmove == bu[8]) {return 0;} else if (pmove == bu[9]) {return 0;}
+  else if (pmove == bu[10]) {return 0;} else if (pmove == bu[11]) {return 0;} else if (pmove == bu[12]) {return 0;}
+  else if (pmove == bu[13]) {return 0;} else if (pmove == bu[14]) {return 0;} else if (pmove == bu[15]) {return 0;}
+  else if (pmove == bu[16]) {return 0;} else if (pmove == bu[17]) {return 0;} else if (pmove == bu[18]) {return 0;}
+  else if (pmove == bu[19]) {return 0;} else if (pmove == bu[20]) {return 0;} else if (pmove == bu[21]) {return 0;}
+  else if (pmove == bu[22]) {return 0;} else if (pmove == bu[23]) {return 0;}
+  else {return 1;}  
+}
+
+circuit bs(ii:Uint<5>,jj:Uint<5>,dir:Uint<4>,pturn:Uint<16>): Uint<16>{
+  if (dir==0) {
+    const celda = jj * 9 + ii;
+    const celda_right = jj * 9 + (ii+1);
+    //const celda_up = (jj+1) * 9 + ii;
+    const puente1 = celda * 100 + celda_right;
+    const bs1 = bridges_state.lookup(puente1);
+    if(pturn >= bs1) {return 0;} // puente ok
+    else {return puente1;} // va a la lista de puentes rotos
+  } else {
+    const celda = jj * 9 + ii;
+    //const celda_right = jj * 9 + (ii+1);
+    const celda_up = (jj+1) * 9 + ii;
+    const puente2 = celda * 100 + celda_up;
+    const bs2 = bridges_state.lookup(puente2);
+    if(pturn >= bs2) {return 0;} // puente ok
+    else {return puente2;} // va a la lista de puentes rotos
+  }
+}
+
+export pure circuit public_key(sk: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "zkpuffgame:pk:"), sk]);
+}

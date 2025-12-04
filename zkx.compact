@@ -1,0 +1,80 @@
+pragma language_version 0.17;
+
+import CompactStandardLibrary;
+
+export ledger posts: Map<Uint<64>, Bytes<140>>;
+export ledger postOwner: Map<Uint<64>, Bytes<32>>;
+export ledger nPub: Counter;
+export ledger nulPub: Set<Bytes<32>>; // Hash(sk + timeSlot + "zkx-sk-time")
+
+export ledger votes: Map<Uint<64>, Counter>;
+export ledger nulVot: Set<Bytes<32>>; // Hash(sk + pubNumber + "zkx-sk-postn")
+
+export ledger comments: Map<Uint<64>, Set<Bytes<140>>>;
+export ledger nulCom: Set<Bytes<32>>; // Hash(sk + pubNumber + "zkx-sk-com-postn")
+
+export ledger time0: Uint<32>; // time = slot * slotW + time0
+export ledger slotW: Uint<32>;
+
+witness localSecretKey(): Bytes<32>; // Tengo que hacer que esto sea de la wallet
+
+constructor() {
+  posts.insert(0, pad(140, "Hello World!"));
+  nPub.increment(1);
+  time0 = 1756684800; // Sept 1st 2025 00:00:00UTC
+  slotW = 604800; // 24hs
+}
+
+export circuit pub(post:Bytes<140>, slot:Uint<32>): [] {
+  const timei = slot * slotW + time0;
+  const timef = (slot+1) * slotW + time0;
+  assert(blockTimeLt(disclose(timef)) && blockTimeGte(disclose(timei)),"Wrong specified time slot.");
+  const sk = localSecretKey();
+  const pkt = pubKeyTime(sk, slot);
+  assert(!nulPub.member(disclose(pkt)),"You already post during this time slot.");
+  const pubN = nPub.read();
+  posts.insert(pubN, disclose(post));
+  const pkn = pubKeyPost(sk, pubN);
+  postOwner.insert(pubN, disclose(pkn));
+  nulPub.insert(disclose(pkt));
+  nPub.increment(1);
+}
+
+export circuit vote(postn:Uint<64>): [] {
+  const sk = localSecretKey();
+  const pkpn = pubKeyVote(sk, postn);
+  assert(!nulVot.member(disclose(pkpn)),"You already vote this post.");
+  votes.lookup(postn).increment(1);
+  nulVot.insert(disclose(pkpn));
+}
+
+export circuit comment(postn:Uint<64>, com:Bytes<140>): [] {
+  const sk = localSecretKey();
+  const pkcpn = pubKeyComPostN(sk, postn);
+  assert(!nulCom.member(disclose(pkcpn)),"You already comment this post.");
+  comments.lookup(postn).insert(disclose(com));
+  nulCom.insert(disclose(pkcpn));
+}
+
+export circuit isMyPost(postn:Uint<64>): Boolean {
+  const sk = localSecretKey();
+  const pkn = pubKeyPost(sk, postn);
+  const pknOwner = postOwner.lookup(disclose(postn));
+  return (pknOwner == disclose(pkn));
+}
+
+circuit pubKeyTime(sk:Bytes<32>, slot:Uint<64>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([sk, pad(32, "zkx-sk-time"), slot as Field as Bytes<32>]);
+}
+
+circuit pubKeyPost(sk:Bytes<32>, postn:Uint<64>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([sk, pad(32, "zkx-sk-post-postn"), postn as Field as Bytes<32>]);
+}
+
+circuit pubKeyVote(sk:Bytes<32>, postn:Uint<64>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([sk, pad(32, "zkx-sk-vote-postn"), postn as Field as Bytes<32>]);
+}
+
+circuit pubKeyComPostN(sk:Bytes<32>, postn:Uint<64>): Bytes<32> {
+  return persistentHash<Vector<3, Bytes<32>>>([sk, pad(32, "zkx-sk-comm-postn"), postn as Field as Bytes<32>]);
+}

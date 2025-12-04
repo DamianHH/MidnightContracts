@@ -1,0 +1,156 @@
+pragma language_version 0.17;
+
+import CompactStandardLibrary;
+
+export enum STATE { p1Join, p2Join, p1Turn, p2Turn, p1Check, p2Check, p1Decision, p2Decision, p1Reply, p2Reply, p1ReCheck, p2ReCheck}
+
+export ledger state: STATE;
+export ledger p1k: Bytes<32>;
+export ledger p2k: Bytes<32>;
+export ledger number: Uint<0..99>;
+export ledger p1LastN: Uint<0..99>;
+export ledger p2LastN: Uint<0..99>;
+export ledger p1Score: Counter;
+export ledger p2Score: Counter;
+export ledger turn: Counter;
+
+witness localSecretKey(): Bytes<32>;
+witness randomHead(): Field;
+witness randomTail(): Uint<0..99>;
+
+constructor() {
+        state = STATE.p1Join;
+        turn.increment(1);
+}
+
+export circuit joinP1(): [] {
+  assert(state == STATE.p1Join, "Not waiting for P1.");
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  p1k = pk;
+  state = STATE.p2Join;
+}
+
+export circuit joinP2(seed: Uint<0..99>): [] {
+  assert(state == STATE.p2Join, "Not waiting for P2.");
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  p2k = pk;
+  p2LastN = disclose(seed);
+  state = STATE.p1Turn;
+}
+
+export circuit p1Turn(num: Uint<0..99>): [] {
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  number = disclose(num);
+  p1LastN = disclose(num);
+  state = STATE.p2Decision;
+}
+
+export circuit p2Turn(num: Uint<0..99>): [] {
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p2k == pk, "Not P2.");
+  number = disclose(num);
+  p2LastN = disclose(num);
+  state = STATE.p1Decision;
+}
+
+//###############################################################################
+export circuit p1SaysWin(): [] {  // Turn lead by P2
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1Decision, "Not P1 decision.");
+  // tendria que pasarle a P2 que diga si acepta que P1 gane o quiere checkP1
+  state = STATE.p2Reply;
+}
+
+export circuit p1SaysLose(): [] {  // Turn lead by P2
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1Decision, "Not P1 decision.");
+  p2Score.increment(1);
+  state = STATE.p1Turn;
+}
+
+export circuit p1AceptLose(): [] {  // Turn lead by P1
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1Reply, "Not P1 Reply.");
+  p2Score.increment(1);
+  state = STATE.p2Turn;
+}
+
+export circuit p1SaysReCheck(): [] {  // Turn lead by P1
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1Reply, "Not P1 Reply.");
+  state = STATE.p2ReCheck;
+}
+
+export circuit p1SaysCheck(): [] {  // Turn lead by P2
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1Decision, "Not P1 decision.");
+  state = STATE.p2Check;
+}
+
+export circuit p1Check(): [] { // Turn lead by P1
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1Check, "Not P1 check.");
+  assert(checkSecret(p2LastN),"Wrong secret Field number.");
+  if(disclose(randomTail()) == number) {
+    p1Score.increment(2);
+    state = STATE.p2Turn;
+  } else {
+    p2Score.increment(2);
+    state = STATE.p2Turn;
+  }
+}
+
+export circuit p1ReCheck(): [] { // Turn lead by P2
+  const sk = localSecretKey();
+  const pk = pubKey(disclose(sk));
+  assert(p1k == pk, "Not P1.");
+  assert(state == STATE.p1ReCheck, "Not P1 ReCheck.");
+  assert(checkSecret(p2LastN),"Wrong secret Field number.");
+  if(disclose(randomTail()) > number) {
+    p1Score.increment(2);
+    state = STATE.p1Turn;
+  } else {
+    p2Score.increment(2);
+    state = STATE.p1Turn;
+  }
+}
+//############################################################################
+
+
+
+//############################################################################
+export circuit pubKey(sk: Bytes<32>): Bytes<32> {
+    return persistentHash<Vector<2, Bytes<32>>>([pad(32, "trust:pk:"), sk]);
+}
+
+export circuit randomNum(sk: Bytes<32>, num: Field): Field {
+    return transientHash<Vector<3, Bytes<32>>>([pad(32, "trust:rand:num"), sk, num as Bytes<32>]);
+}
+
+circuit checkSecret(num: Uint<0..99>): Boolean {
+  const randomOk = randomNum(disclose(localSecretKey()), num as Field);
+  const tail = randomTail() as Field;
+  const randomSecret:Field = tail * 100 + randomHead();
+  if (randomSecret == randomOk) {
+    return true;
+  } else {
+    return false;
+  }
+}

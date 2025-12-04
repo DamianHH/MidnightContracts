@@ -1,0 +1,56 @@
+pragma language_version 0.17;
+
+import CompactStandardLibrary;
+
+export enum STATE { vacant, occupied }
+
+export ledger authorizedPass: Set<Bytes<32>>;
+export ledger deprecatedPass: Set<Bytes<32>>;
+export ledger owner: Bytes<32>;
+export ledger valid: Uint<4>;
+
+witness localSecretKey(): Bytes<32>;
+witness localPass(): Uint<32>;
+
+constructor() {
+    owner = disclose(publicKey(localSecretKey()));
+}
+
+export circuit addPassA(): [] {
+  assert(owner == publicKey(localSecretKey()),"You are not the owner");
+  const lp = localPass();
+  const lppubA = pubpassA(lp);
+  authorizedPass.insert(disclose(lppubA));
+}
+
+export circuit addPassD(): [] {
+  assert(owner == publicKey(localSecretKey()),"You are not the owner");
+  const lp = localPass();
+  const lppubD = pubpassD(lp);
+  deprecatedPass.insert(disclose(lppubD));
+}
+
+export circuit validate(): [] {
+  const lp = localPass();
+  const lppubA = pubpassA(lp);
+  //assert (authorizedPass.member(disclose(lppubA)), "Not authorized pass");
+  const lppubD = pubpassD(lp);  
+  //assert (!deprecatedPass.member(disclose(lppubD)), "Deprecated pass"); 
+  if (authorizedPass.member(disclose(lppubA)) && !deprecatedPass.member(disclose(lppubD))) {
+    valid = 1;
+  } else {
+    valid = 0;
+  }
+}
+
+export circuit pubpassA(spass: Uint<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "A-pass-domain"), spass as Field as Bytes<32>]);
+}
+
+export circuit pubpassD(spass: Uint<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "D-pass-domain"), spass as Field as Bytes<32>]);
+}
+
+export circuit publicKey(sk: Bytes<32>): Bytes<32> {
+    return persistentHash<Vector<2, Bytes<32>>>([pad(32, "zklock:pk:"), sk]);
+}
